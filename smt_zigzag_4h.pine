@@ -1,0 +1,120 @@
+//@version=6
+// SMT Divergence + ZigZag — built for 4H swing trading
+// Draws a ZigZag through swing highs/lows and marks SMT divergences
+// between the chart symbol and a correlated comparison symbol.
+indicator("SMT Divergence + ZigZag (4H Swing)", shorttitle = "SMT ZZ", overlay = true, max_lines_count = 500, max_labels_count = 500)
+
+// ───────── Inputs ─────────
+cmpSym  = input.symbol("OANDA:GBPUSD", "Comparison symbol", tooltip = "A market that normally moves with your chart, e.g. EURUSD vs GBPUSD, ES vs NQ, BTC vs ETH.")
+invert  = input.bool(false, "Comparison moves opposite (e.g. DXY vs EURUSD)")
+pivLen  = input.int(5, "Swing strength (bars each side)", minval = 1, maxval = 50)
+
+showZZ  = input.bool(true, "Show ZigZag", group = "ZigZag")
+zzColor = input.color(color.orange, "ZigZag colour", group = "ZigZag")
+zzWidth = input.int(2, "ZigZag width", minval = 1, maxval = 5, group = "ZigZag")
+
+showSMT = input.bool(true, "Show SMT divergences", group = "SMT")
+bullCol = input.color(color.teal, "Bullish SMT colour", group = "SMT")
+bearCol = input.color(color.red, "Bearish SMT colour", group = "SMT")
+
+warnTF  = input.bool(true, "Show a note when the chart is not 4H")
+
+// ───────── Comparison data ─────────
+[cH, cL] = request.security(cmpSym, timeframe.period, [high, low], gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+// If the comparison moves opposite, flip it so its highs line up with our highs
+cmpHigh = invert ? -cL : cH
+cmpLow  = invert ? -cH : cL
+
+// Comparison extreme in the window around the swing (swing bar ± pivLen)
+win      = 2 * pivLen + 1
+cmpHiWin = ta.highest(cmpHigh, win)
+cmpLoWin = ta.lowest(cmpLow, win)
+
+// ───────── Swings ─────────
+ph     = ta.pivothigh(high, pivLen, pivLen)
+pl     = ta.pivotlow(low, pivLen, pivLen)
+pivBar = bar_index - pivLen
+
+// ───────── SMT divergence ─────────
+var float prevPH    = na
+var int   prevPHBar = na
+var float prevCmpPH = na
+var float prevPL    = na
+var int   prevPLBar = na
+var float prevCmpPL = na
+
+bool bearSMT = false
+bool bullSMT = false
+
+// Bearish SMT: at a swing high, one market makes a higher high and the other doesn't
+if not na(ph)
+    if not na(prevPH) and not na(prevCmpPH) and not na(cmpHiWin)
+        mainHH = ph > prevPH
+        cmpHH  = cmpHiWin > prevCmpPH
+        if mainHH != cmpHH
+            bearSMT := true
+            if showSMT
+                line.new(prevPHBar, prevPH, pivBar, ph, color = bearCol, width = 2, style = line.style_dashed)
+                label.new(pivBar, ph, "SMT", style = label.style_label_down, color = bearCol, textcolor = color.white, size = size.small)
+    prevPH    := ph
+    prevPHBar := pivBar
+    prevCmpPH := cmpHiWin
+
+// Bullish SMT: at a swing low, one market makes a lower low and the other doesn't
+if not na(pl)
+    if not na(prevPL) and not na(prevCmpPL) and not na(cmpLoWin)
+        mainLL = pl < prevPL
+        cmpLL  = cmpLoWin < prevCmpPL
+        if mainLL != cmpLL
+            bullSMT := true
+            if showSMT
+                line.new(prevPLBar, prevPL, pivBar, pl, color = bullCol, width = 2, style = line.style_dashed)
+                label.new(pivBar, pl, "SMT", style = label.style_label_up, color = bullCol, textcolor = color.white, size = size.small)
+    prevPL    := pl
+    prevPLBar := pivBar
+    prevCmpPL := cmpLoWin
+
+// ───────── ZigZag ─────────
+var line  zzLine    = na
+var int   lastDir   = 0      // 1 = last point is a high, -1 = a low
+var float lastPrice = na
+var int   lastBar   = na
+
+if showZZ and not na(ph)
+    if lastDir == 1
+        // Another high in a row: keep only the higher one
+        if ph > lastPrice
+            if not na(zzLine)
+                line.set_xy2(zzLine, pivBar, ph)
+            lastPrice := ph
+            lastBar   := pivBar
+    else
+        if not na(lastPrice)
+            zzLine := line.new(lastBar, lastPrice, pivBar, ph, color = zzColor, width = zzWidth)
+        lastDir   := 1
+        lastPrice := ph
+        lastBar   := pivBar
+
+if showZZ and not na(pl)
+    if lastDir == -1
+        // Another low in a row: keep only the lower one
+        if pl < lastPrice
+            if not na(zzLine)
+                line.set_xy2(zzLine, pivBar, pl)
+            lastPrice := pl
+            lastBar   := pivBar
+    else
+        if not na(lastPrice)
+            zzLine := line.new(lastBar, lastPrice, pivBar, pl, color = zzColor, width = zzWidth)
+        lastDir   := -1
+        lastPrice := pl
+        lastBar   := pivBar
+
+// ───────── Timeframe note ─────────
+var table note = table.new(position.top_right, 1, 1)
+if warnTF and barstate.islast and timeframe.period != "240"
+    table.cell(note, 0, 0, "SMT ZZ is tuned for the 4H chart", text_color = color.white, bgcolor = color.new(color.gray, 30))
+
+// ───────── Alerts ─────────
+alertcondition(bearSMT, "Bearish SMT", "Bearish SMT divergence on {{ticker}} (4H)")
+alertcondition(bullSMT, "Bullish SMT", "Bullish SMT divergence on {{ticker}} (4H)")
